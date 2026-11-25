@@ -99,6 +99,7 @@ fn init(framebuffer: Framebuffer, framebuffer_info: FramebufferInfo) {
         //do not allow exit when locked unless debugging
         //if kc == KeyChar::Alt('E') {
         if kc == KeyChar::Alt('E') {
+          #[cfg(target_os = "linux")]
           tx.send(ThreadMessage::Exit).unwrap();
         } else {
           tx.send(ThreadMessage::KeyChar(kc)).unwrap();

@@ -12,6 +12,6 @@ pub mod raw;
 pub mod keys;
 pub mod pty;
 
-//touch screen = linux only for now
+//touch screen = linux only
 #[cfg(target_os = "linux")]
 pub mod input;
