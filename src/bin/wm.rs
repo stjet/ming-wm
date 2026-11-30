@@ -5,10 +5,11 @@ use std::io::{ stdin, stdout, Write };
 use std::process::exit;
 use std::env;
 
-use linux::fb::Framebuffer;
-use linux::raw::RawStdout;
-use linux::keys::{ RawStdin, Key };
-use linux::input::{ Input, EventType };
+use unix::fb::Framebuffer;
+use unix::raw::RawStdout;
+use unix::keys::{ RawStdin, Key };
+#[cfg(target_os = "linux")] //touch screen = linux only for now
+use unix::input::{ Input, EventType };
 use wm::framebuffer::{ FramebufferWriter, FramebufferInfo };
 use wm::window_manager::WindowManager;
 
@@ -87,6 +88,7 @@ fn init(framebuffer: Framebuffer, framebuffer_info: FramebufferInfo) {
 
   let (tx, rx) = mpsc::channel();
 
+  #[cfg(target_os = "linux")] //for touchscreen
   let tx1 = tx.clone();
 
   //read key presses
@@ -97,6 +99,7 @@ fn init(framebuffer: Framebuffer, framebuffer_info: FramebufferInfo) {
         //do not allow exit when locked unless debugging
         //if kc == KeyChar::Alt('E') {
         if kc == KeyChar::Alt('E') {
+          #[cfg(target_os = "linux")]
           tx.send(ThreadMessage::Exit).unwrap();
         } else {
           tx.send(ThreadMessage::KeyChar(kc)).unwrap();
@@ -106,51 +109,56 @@ fn init(framebuffer: Framebuffer, framebuffer_info: FramebufferInfo) {
     }
   });
 
-  let touch = args.contains(&"touch".to_string());
   let force_stdout = args.contains(&"force-stdout".to_string()); //write to stdout to force framebuffer redraw
 
   //read touchscreen presses (hopefully)
-  thread::spawn(move || {
-    if touch {
-      let mut events = Input::new("/dev/input/by-path/first-touchscreen").unwrap(); //panics in threads don't matter in this case
-      let mut x: Option<usize> = None;
-      let mut y: Option<usize> = None;
-      loop {
-        let event = events.next();
-        if let Some(event) = event {
-          //ABS_X = 0, ABS_Y = 1
-          if event.type_ == EventType::EV_ABS && (event.code == 0 || event.code == 1) {
-            if event.code == 0 {
-              x = Some(event.value as usize); //event.value is u16 so this should be fine. unless usize is u8, lmao
-            } else {
-              y = Some(event.value as usize);
-            }
-            if x.is_some() && y.is_some() {
-              let (x2, y2) = if rotate {
-                (dimensions[0] - y.unwrap(), x.unwrap())
+  #[cfg(target_os = "linux")]
+  {
+    let touch = args.contains(&"touch".to_string());
+
+    thread::spawn(move || {
+      if touch {
+        let mut events = Input::new("/dev/input/by-path/first-touchscreen").unwrap(); //panics in threads don't matter in this case
+        let mut x: Option<usize> = None;
+        let mut y: Option<usize> = None;
+        loop {
+          let event = events.next();
+          if let Some(event) = event {
+            //ABS_X = 0, ABS_Y = 1
+            if event.type_ == EventType::EV_ABS && (event.code == 0 || event.code == 1) {
+              if event.code == 0 {
+                x = Some(event.value as usize); //event.value is u16 so this should be fine. unless usize is u8, lmao
               } else {
-                (x.unwrap(), y.unwrap())
-              };
-              //top right, clear
-              //useful sometimes, I think.
-              if x2 > dimensions[0] - 100 && y2 < 100 {
-                tx1.send(ThreadMessage::Clear).unwrap();
+                y = Some(event.value as usize);
               }
-              tx1.send(ThreadMessage::Touch(x2, y2)).unwrap();
-              x = None;
-              y = None;
+              if x.is_some() && y.is_some() {
+                let (x2, y2) = if rotate {
+                  (dimensions[0] - y.unwrap(), x.unwrap())
+                } else {
+                  (x.unwrap(), y.unwrap())
+                };
+                //top right, clear
+                //useful sometimes, I think.
+                if x2 > dimensions[0] - 100 && y2 < 100 {
+                  tx1.send(ThreadMessage::Clear).unwrap();
+                }
+                tx1.send(ThreadMessage::Touch(x2, y2)).unwrap();
+                x = None;
+                y = None;
+              }
             }
           }
+          thread::sleep(Duration::from_millis(1));
         }
-        thread::sleep(Duration::from_millis(1));
       }
+    });
+
+    if touch {
+      //opens osk
+      wm.handle_message(WindowManagerMessage::Touch(1, 1));
     }
-  });
-  if touch {
-    //opens osk
-    wm.handle_message(WindowManagerMessage::Touch(1, 1));
   }
-  
+
   for message in rx {
     match message {
       ThreadMessage::KeyChar(kc) => {
@@ -181,15 +189,36 @@ fn init(framebuffer: Framebuffer, framebuffer_info: FramebufferInfo) {
 }
 
 fn main() {
-  let fb = Framebuffer::open("/dev/fb0").unwrap();
-  let bytes_per_pixel = (fb.var_screen_info.bits_per_pixel as usize) / 8;
-  let fb_info = FramebufferInfo {
-    byte_len: (fb.var_screen_info.yres_virtual * fb.fix_screen_info.line_length) as usize,
-    width: fb.var_screen_info.xres_virtual as usize,
-    height: fb.var_screen_info.yres_virtual as usize,
-    bytes_per_pixel,
-    stride: fb.fix_screen_info.line_length as usize / bytes_per_pixel,
-    old_stride: None,
+  #[cfg(target_os = "linux")]
+  let fb_name = "/dev/fb0";
+  #[cfg(target_os = "openbsd")]
+  let fb_name = "/dev/ttyC0";
+
+  let fb = Framebuffer::open(fb_name).unwrap();
+
+  #[cfg(target_os = "linux")]
+  let fb_info = {
+    let bytes_per_pixel = (fb.var_screen_info.bits_per_pixel as usize) / 8;
+    FramebufferInfo {
+      byte_len: (fb.var_screen_info.yres_virtual * fb.fix_screen_info.line_length) as usize,
+      width: fb.var_screen_info.xres_virtual as usize,
+      height: fb.var_screen_info.yres_virtual as usize,
+      bytes_per_pixel,
+      stride: fb.fix_screen_info.line_length as usize / bytes_per_pixel,
+      old_stride: None,
+    }
+  };
+  #[cfg(target_os = "openbsd")]
+  let fb_info = {
+    let bytes_per_pixel = fb.info.depth as usize / 8;
+    FramebufferInfo {
+      byte_len: fb.info.height as usize * fb.info.stride as usize,
+      width: fb.info.width as usize,
+      height: fb.info.height as usize,
+      bytes_per_pixel,
+      stride: fb.info.stride as usize / bytes_per_pixel,
+      old_stride: None,
+    }
   };
 
   init(fb, fb_info);
